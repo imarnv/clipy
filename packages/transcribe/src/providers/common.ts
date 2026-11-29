@@ -121,6 +121,19 @@ function endsRun(err: ProviderError, succeeded: number): boolean {
 }
 
 /**
+ * The language most pieces reported, ignoring pieces that reported none. A
+ * tie goes to the language reported first. Undefined when no piece reported one.
+ */
+export function mostCommonLanguage(languages: ReadonlyArray<string | undefined>): string | undefined {
+  const counts = new Map<string, number>();
+  for (const language of languages) if (language) counts.set(language, (counts.get(language) ?? 0) + 1);
+  let best: string | undefined;
+  // Map keeps first-seen order, so a strict `>` leaves a tie with the earliest.
+  for (const [language, count] of counts) if (best === undefined || count > counts.get(best)!) best = language;
+  return best;
+}
+
+/**
  * Send the audio to a provider in pieces small enough for its upload limit,
  * cut in silences, one piece at a time, and merge the results. A piece with
  * no speech at all is not sent and is reported as a gap.
@@ -130,6 +143,8 @@ function endsRun(err: ProviderError, succeeded: number): boolean {
  * instead when cancelled, on an error that ends the run (see endsRun), on any
  * error that is not a ProviderError, and, with the first error, when every
  * piece that was sent failed.
+ *
+ * The language is the one most pieces reported (see mostCommonLanguage).
  */
 export async function runInPieces(
   input: AudioInput,
@@ -142,7 +157,7 @@ export async function runInPieces(
   const skip = await piecesWithoutSpeech(input, plan, "invents");
   const pieces: Array<{ plan: (typeof plan)[number]; segments: RelativeSegment[] }> = [];
   const gaps: TranscriptGap[] = [];
-  let language: string | undefined;
+  const languages: Array<string | undefined> = [];
   let firstFailure: ProviderError | undefined;
   for (const [i, p] of plan.entries()) {
     throwIfAborted(input.signal);
@@ -155,7 +170,7 @@ export async function runInPieces(
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
     try {
       const out = await run(wav, p.extractDurSec);
-      language ??= out.language;
+      languages.push(out.language);
       pieces.push({ plan: p, segments: out.segments });
     } catch (err) {
       // Cancellation wins over whatever the request failed with.
@@ -169,7 +184,7 @@ export async function runInPieces(
     input.onProgress?.((i + 1) / plan.length);
   }
   if (firstFailure && pieces.length === 0) throw firstFailure;
-  return { segments: mergePieces(pieces), language, gaps };
+  return { segments: mergePieces(pieces), language: mostCommonLanguage(languages), gaps };
 }
 
 /** A provider that only returned plain text: one segment over the speech in the piece. */

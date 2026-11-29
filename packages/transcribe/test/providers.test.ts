@@ -866,13 +866,48 @@ describe("a failed hosted piece", () => {
     ]);
   });
 
-  it("takes the language from the first piece that succeeds", async () => {
+  it("takes the language most pieces reported, from an OpenAI-compatible server", async () => {
+    const answers = ["en", "de", "de"];
+    let n = 0;
+    server = await fakeServer((_req, res) => json(res, { ...piece(n + 1), language: answers[n++] }));
+    const r = await transcribeOpenAICompatible(await threePieces(), { baseUrl: server.url, apiKey: KEY, model: "m" }, { maxUploadBytes: 44 + 12 * 32000 });
+    expect(server.requests).toHaveLength(3);
+    expect(r.language).toBe("de");
+  });
+
+  it("takes the language most pieces reported, from Gemini", async () => {
+    const answers = ["en", "de", "de"];
+    let n = 0;
+    server = await fakeServer((_req, res) => json(res, geminiReply({ ...piece(n + 1), language: answers[n++] })));
+    const r = await transcribeGemini(await threePieces(), { apiKey: KEY, baseUrl: server.url }, LIMITS);
+    expect(r.language).toBe("de");
+  });
+
+  it("breaks a language tie in favour of the earliest piece", async () => {
+    const answers = ["de", "en", undefined];
     let calls = 0;
-    const r = await runInPieces(await threePieces(), LIMITS, async () => {
+    const r = await runInPieces(await threePieces(), LIMITS, async () => ({ ...piece(calls + 1), language: answers[calls++] }));
+    expect(r.language).toBe("de");
+  });
+
+  it("ignores pieces that reported no language, and failed pieces", async () => {
+    const answers = [undefined, "", "fr"];
+    let calls = 0;
+    const r = await runInPieces(await threePieces(), LIMITS, async () => ({ ...piece(calls + 1), language: answers[calls++] }));
+    expect(r.language).toBe("fr");
+
+    calls = 0;
+    const withFailure = await runInPieces(await threePieces(), LIMITS, async () => {
       if (++calls === 1) throw http(500);
       return { ...piece(calls), language: calls === 2 ? "de" : "en" };
     });
-    expect(r.language).toBe("de");
+    // The failed first piece counts for nothing; "de" and "en" tie, and "de" came first.
+    expect(withFailure.language).toBe("de");
+  });
+
+  it("reports no language when no piece reported one", async () => {
+    const r = await runInPieces(await threePieces(), LIMITS, async () => piece(1));
+    expect(r.language).toBeUndefined();
   });
 
   it("rejects with the first error when every piece fails", async () => {
