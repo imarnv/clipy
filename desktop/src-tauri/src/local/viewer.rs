@@ -34,6 +34,8 @@ pub struct LocalRecordingDto {
     arec_path: PathBuf,
     duration_ms: u64,
     recorded_at_ms: u64,
+    /// The name given in the app or by an agent; `None` when it has none.
+    title: Option<String>,
     stage: String,
     message: String,
     segments: Vec<TranscriptSegmentDto>,
@@ -85,6 +87,7 @@ pub fn read<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<LocalRecordingDt
         .as_array()
         .map(|events| events.iter().filter(|e| e["kind"] == "down").count())
         .unwrap_or(0);
+    let title = super::recording_title(&dir);
     Ok(LocalRecordingDto {
         id: id.to_string(),
         video_path: dir.join("recording.mp4"),
@@ -92,6 +95,7 @@ pub fn read<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<LocalRecordingDt
         directory: dir,
         duration_ms: metadata["duration_ms"].as_u64().unwrap_or(0),
         recorded_at_ms: status["updated_at_ms"].as_u64().unwrap_or(0),
+        title,
         stage: status["stage"].as_str().unwrap_or("").to_string(),
         message: status["message"].as_str().unwrap_or("").to_string(),
         segments,

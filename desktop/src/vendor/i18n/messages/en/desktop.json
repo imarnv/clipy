@@ -132,6 +132,13 @@
     "totalOnDevice": "{size} on this {device} · clears after {days} days unless kept",
     "windowsAudio": "Audio is transcribed on Clipy's server and deleted there afterwards. Video stays on this PC.",
     "hidePrevious": "Hide previous recordings",
+    "rename": {
+      "action": "Rename",
+      "button": "Rename {name}",
+      "label": "Recording name",
+      "hint": "Enter to save, Esc to cancel. Leave empty to show the date.",
+      "unnamed": "Untitled recording"
+    },
     "previous": "Previous recordings ({count})",
     "fullApp": {
       "pitch": "Want share links anyone can watch, AI with no keys to manage and team workspaces? That is the full {fullApp} app, a separate download.",

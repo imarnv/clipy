@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useFormatter, useTranslations } from "use-intl";
 import { deviceName, isWindows } from "../lib/platform";
 import { LOCAL_EDITION } from "../lib/edition";
+import { renameLocalRecording } from "../lib/bridge";
+import { RecordingTitle } from "./RecordingTitle";
 
 type LocalRecording = {
   id: string;
@@ -12,6 +14,7 @@ type LocalRecording = {
   directory: string;
   arec_path: string | null;
   updated_at_ms?: number;
+  title?: string | null;
   bytes: number;
   kept: boolean;
   expires_at_ms: number | null;
@@ -104,16 +107,29 @@ export default function LocalModePanel({ signedIn, listAll = false }: { signedIn
     try { await invoke("delete_local_recording", { id: row.id }); await refresh(); }
     catch (err) { setActionError(String(err)); }
   };
+  const rename = async (row: LocalRecording, title: string) => {
+    await renameLocalRecording(row.id, title);
+    await refresh();
+  };
+  const recordedOn = (row: LocalRecording) =>
+    row.updated_at_ms ? format.dateTime(new Date(row.updated_at_ms), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : t("rename.unnamed");
   const error = actionError ?? readError;
   const total = recordings.reduce((sum, row) => sum + row.bytes, 0);
   const recordingCard = (row: LocalRecording) => (
     <div key={row.id} className="border-t border-subtle pt-2 first:border-t-0 first:pt-0">
+      <RecordingTitle
+        title={row.title}
+        fallback={recordedOn(row)}
+        canRename={row.stage === "ready" || row.stage === "failed"}
+        onRename={(title) => rename(row, title)}
+        className="text-[12px] font-semibold text-ink-text"
+      />
       <div className="flex items-center justify-between gap-2">
         <p role="status">{row.stage === "ready" ? t("status.ready") : row.arec_path ? t("status.saved", { device: deviceName }) : row.stage === "failed" ? t("status.failed") : t("status.recording", { device: deviceName })}</p>
         <p className="shrink-0 text-ink-secondary">{formatBytes(row.bytes)}</p>
       </div>
       <p className="text-ink-secondary">
-        {showAll && row.updated_at_ms && `${format.dateTime(new Date(row.updated_at_ms), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} · `}
+        {showAll && row.title && row.updated_at_ms && `${recordedOn(row)} · `}
         {formatExpiry(t, row)}
       </p>
       {row.stage !== "ready" && <p className="mt-1 text-ink-secondary">{row.stage === "failed" ? row.message : t("preparing")}</p>}

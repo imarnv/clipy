@@ -135,6 +135,10 @@ pub struct Status {
     /// tell the user to paste something that is not there.
     #[serde(default)]
     pub arec_copied: bool,
+    /// The recording's name, from `agent-details.json`. Filled in by listing
+    /// only, so it is never stale in `status.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Moments whose screenshot would not decode, one AREC capture-gap line each.
@@ -483,6 +487,7 @@ fn write_status<R: Runtime>(
         kept: dir.join("keep").exists(),
         expires_at_ms: None,
         arec_copied,
+        title: None,
     };
     write_json(&dir.join("status.json"), &status)?;
     if let Err(err) = app.emit(crate::types::EVENT_LOCAL_RECORDING_PROGRESS, &status) {
@@ -885,6 +890,76 @@ fn read_agent_details(dir: &Path) -> AgentDetails {
 /// One line of Markdown: no line breaks, runs of whitespace collapsed.
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Longest name `rename_local_recording` accepts, in characters, after
+/// whitespace is collapsed. Matches `MAX_TITLE_CHARS` in the WebView.
+const MAX_TITLE_CHARS: usize = 200;
+
+/// The AREC heading when a recording has no name.
+const UNTITLED_HEADING: &str = "Local recording";
+
+/// The recording's name as it is shown and as it heads the AREC: the title in
+/// `agent-details.json` on one line, or `None` when there is none.
+pub(crate) fn recording_title(dir: &Path) -> Option<String> {
+    title_of(&read_agent_details(dir))
+}
+
+fn title_of(details: &AgentDetails) -> Option<String> {
+    details
+        .title
+        .as_deref()
+        .map(one_line)
+        .filter(|t| !t.is_empty())
+}
+
+/// `doc` with its title heading (the first `# ` line, AREC 1.4 section 3)
+/// replaced by `heading`. `None` when the document has no heading line.
+fn with_arec_heading(doc: &str, heading: &str) -> Option<String> {
+    let mut start = 0;
+    for line in doc.split_inclusive('\n') {
+        if line.starts_with("# ") {
+            let ending = if line.ends_with('\n') { "\n" } else { "" };
+            return Some(format!(
+                "{}# {heading}{ending}{}",
+                &doc[..start],
+                &doc[start + line.len()..]
+            ));
+        }
+        start += line.len();
+    }
+    None
+}
+
+/// Names the recording in `dir`: the title is stored in `agent-details.json`,
+/// next to any description an agent gave, and the AREC heading is rewritten
+/// to match, so a document already pasted into an agent reads the new name
+/// the next time it is opened. Whitespace is collapsed as for an agent's
+/// title; an empty title clears the name and the heading goes back to
+/// "Local recording". Returns the stored name.
+fn rename_recording(dir: &Path, title: &str) -> Result<Option<String>> {
+    let title = one_line(title);
+    if title.chars().count() > MAX_TITLE_CHARS {
+        bail!("A recording name can be at most {MAX_TITLE_CHARS} characters");
+    }
+    let mut details = read_agent_details(dir);
+    details.title = (!title.is_empty()).then_some(title);
+    save_agent_details(dir, &details)?;
+
+    let path = dir.join("recording.arec");
+    let doc = match std::fs::read_to_string(&path) {
+        Ok(doc) => doc,
+        // Not written yet: the first AREC reads the name from the file.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(details.title),
+        Err(error) => return Err(error.into()),
+    };
+    let heading = details.title.as_deref().unwrap_or(UNTITLED_HEADING);
+    if let Some(next) = with_arec_heading(&doc, heading) {
+        let temp = dir.join("recording.arec.tmp");
+        std::fs::write(&temp, next)?;
+        std::fs::rename(temp, path)?;
+    }
+    Ok(details.title)
 }
 
 /// The take's last written status, if any.
@@ -2004,12 +2079,7 @@ fn write_arec(
     };
     let boundary = evidence_boundary(dir);
     let details = read_agent_details(dir);
-    let heading = details
-        .title
-        .as_deref()
-        .map(one_line)
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "Local recording".to_string());
+    let heading = title_of(&details).unwrap_or_else(|| UNTITLED_HEADING.to_string());
     let description = details
         .description
         .as_deref()
@@ -2187,6 +2257,7 @@ fn scan_local_recordings(
                 "Processing interrupted. Saved files remain local; retry to finish.".into();
         }
         row.kept = dir.join("keep").exists();
+        row.title = recording_title(&dir);
         row.expires_at_ms =
             (!row.kept).then(|| row.updated_at_ms.saturating_add(LOCAL_RETENTION_MS));
         // Never expire while a recording is processing: the busy folder is not
@@ -2280,6 +2351,45 @@ pub fn set_local_recording_kept(app: AppHandle, id: String, kept: bool) -> Resul
             _ => Ok(()),
         }
     }
+}
+
+/// The folder of the recording being recorded or processed, while one is.
+/// `Err` while a take is starting and its folder is not known yet.
+fn processing_dir<R: Runtime>(app: &AppHandle<R>) -> std::result::Result<Option<PathBuf>, ()> {
+    let state = app.state::<LocalState>();
+    if !state.busy.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let current = state.cancel.lock();
+    match current.as_ref() {
+        // The cancel marker lives in the take's own folder.
+        Some((_, marker)) => Ok(marker.parent().map(Path::to_path_buf)),
+        None => Err(()),
+    }
+}
+
+/// Names a local recording (see `rename_recording`). Refused while that
+/// recording is being recorded or processed: its worker rewrites the AREC
+/// from `agent-details.json` and would race the rename. Other recordings can
+/// be renamed meanwhile.
+#[tauri::command]
+pub fn rename_local_recording(app: AppHandle, id: String, title: String) -> Result<(), String> {
+    let dir = directory(&app, &id).map_err(|e| e.to_string())?;
+    if !dir.join("status.json").is_file() {
+        return Err(format!("That recording is no longer on this {DEVICE}"));
+    }
+    match processing_dir(&app) {
+        Ok(Some(busy)) if busy == dir => {
+            return Err("Wait for this recording to finish processing, then rename it".into())
+        }
+        Err(()) => {
+            return Err("Wait for the current local recording to start, then rename it".into())
+        }
+        _ => {}
+    }
+    rename_recording(&dir, &title)
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -2908,6 +3018,133 @@ mod tests {
         assert!(doc.contains("- Recording id: test\n- Description (stated by the recorder): Pay button after the fix\n- Duration: 1000 ms\n"));
     }
 
+    /// A finished take's AREC, written by the real writer.
+    fn arec_in(dir: &Path) -> String {
+        write_arec(
+            dir,
+            &json!({"recording_id":"test","duration_ms":1000}),
+            &Transcript::default(),
+            &Value::Null,
+            &[],
+            "Complete",
+        )
+        .unwrap();
+        std::fs::read_to_string(dir.join("recording.arec")).unwrap()
+    }
+
+    #[test]
+    fn a_rename_matches_an_arec_written_with_that_title() {
+        let renamed = tempfile::tempdir().unwrap();
+        save_agent_details(
+            renamed.path(),
+            &AgentDetails {
+                title: None,
+                description: Some("Pay button after the fix".into()),
+            },
+        )
+        .unwrap();
+        let before = arec_in(renamed.path());
+        assert!(before.contains("-->\n\n# Local recording\n"));
+
+        let stored = rename_recording(renamed.path(), "  Checkout\n fix   check ").unwrap();
+        assert_eq!(stored.as_deref(), Some("Checkout fix check"));
+        assert_eq!(
+            recording_title(renamed.path()).as_deref(),
+            Some("Checkout fix check")
+        );
+        // The agent's description is kept beside the new title.
+        assert_eq!(
+            read_agent_details(renamed.path()),
+            AgentDetails {
+                title: Some("Checkout fix check".into()),
+                description: Some("Pay button after the fix".into()),
+            }
+        );
+
+        // Only the heading changed: the document is the one the writer
+        // produces for a take that had this title from the start.
+        let fresh = tempfile::tempdir().unwrap();
+        save_agent_details(
+            fresh.path(),
+            &AgentDetails {
+                title: Some("Checkout fix check".into()),
+                description: Some("Pay button after the fix".into()),
+            },
+        )
+        .unwrap();
+        let after = std::fs::read_to_string(renamed.path().join("recording.arec")).unwrap();
+        assert_eq!(after, arec_in(fresh.path()));
+        assert!(!renamed.path().join("recording.arec.tmp").exists());
+    }
+
+    #[test]
+    fn an_empty_title_clears_the_name_and_restores_the_default_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        save_agent_details(
+            dir.path(),
+            &AgentDetails {
+                title: Some("Agent title".into()),
+                description: Some("Kept".into()),
+            },
+        )
+        .unwrap();
+        let named = arec_in(dir.path());
+        assert!(named.contains("-->\n\n# Agent title\n"));
+
+        assert_eq!(rename_recording(dir.path(), " \n\t ").unwrap(), None);
+        assert_eq!(recording_title(dir.path()), None);
+        assert_eq!(
+            read_agent_details(dir.path()).description.as_deref(),
+            Some("Kept")
+        );
+        let cleared = std::fs::read_to_string(dir.path().join("recording.arec")).unwrap();
+        assert_eq!(
+            cleared,
+            named.replace("# Agent title\n", "# Local recording\n")
+        );
+    }
+
+    #[test]
+    fn a_rename_before_the_first_arec_is_used_when_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        rename_recording(dir.path(), "Before the document").unwrap();
+        assert!(!dir.path().join("recording.arec").exists());
+        assert!(arec_in(dir.path()).contains("-->\n\n# Before the document\n"));
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = arec_in(dir.path());
+        let error = rename_recording(dir.path(), &"x".repeat(MAX_TITLE_CHARS + 1)).unwrap_err();
+        assert!(format!("{error:#}").contains("at most 200 characters"));
+        assert!(!dir.path().join(AGENT_DETAILS).exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("recording.arec")).unwrap(),
+            before
+        );
+        // Exactly the limit, after collapsing whitespace, is accepted.
+        let longest = format!("  {}  ", "y".repeat(MAX_TITLE_CHARS));
+        assert_eq!(
+            rename_recording(dir.path(), &longest)
+                .unwrap()
+                .map(|t| t.len()),
+            Some(MAX_TITLE_CHARS)
+        );
+    }
+
+    #[test]
+    fn only_the_title_heading_is_replaced() {
+        // Quoted transcript text can hold a line starting with "#" later on;
+        // only the first heading line is the title.
+        let doc = "<!-- arec\n-->\n\n# Old\n\nbody\n# Not the title\n";
+        assert_eq!(
+            with_arec_heading(doc, "New").as_deref(),
+            Some("<!-- arec\n-->\n\n# New\n\nbody\n# Not the title\n")
+        );
+        assert_eq!(with_arec_heading("no heading here\n", "New"), None);
+    }
+
     #[test]
     fn document_names_the_evidence_and_frame_instant_for_each_moment() {
         let dir = tempfile::tempdir().unwrap();
@@ -3099,6 +3336,7 @@ mod tests {
                 kept: false,
                 expires_at_ms: None,
                 arec_copied: true,
+                title: None,
             },
         )
         .unwrap();
@@ -3263,6 +3501,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].expires_at_ms.is_some_and(|at| at < now));
         assert!(expired.join("recording.mp4").exists());
+    }
+
+    #[test]
+    fn listing_shows_each_recording_by_its_name() {
+        let root = tempfile::tempdir().unwrap();
+        let named = ready_recording(root.path(), "88888888-8888-4888-8888-888888888888", 2);
+        ready_recording(root.path(), "99999999-9999-4999-8999-999999999999", 1);
+        rename_recording(&named, "Checkout bug").unwrap();
+        let rows = scan_local_recordings(root.path(), false, 3, &|_| Ok(())).unwrap();
+        let titles: Vec<_> = rows.iter().map(|row| row.title.as_deref()).collect();
+        assert_eq!(titles, [Some("Checkout bug"), None]);
+        // The name is read from agent-details.json, never saved in status.json.
+        assert!(!std::fs::read_to_string(named.join("status.json"))
+            .unwrap()
+            .contains("Checkout bug"));
     }
 
     #[test]

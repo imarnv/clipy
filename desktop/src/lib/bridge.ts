@@ -625,6 +625,8 @@ export interface LocalRecordingProgressDto {
   directory: string;
   arec_path: string | null;
   updated_at_ms?: number;
+  /** The name given in the app or by an agent; absent when it has none. */
+  title?: string | null;
   /** Set on `ready` when the AREC path actually reached the clipboard.
    * Optional so an absent value reads as "not copied" rather than claiming
    * a paste that is not there. */
@@ -1832,6 +1834,8 @@ export interface LocalRecordingDto {
   arecPath: string;
   durationMs: number;
   recordedAtMs: number;
+  /** The name given in the app or by an agent; null when it has none. */
+  title: string | null;
   stage: string;
   message: string;
   segments: LocalTranscriptSegmentDto[];
@@ -1841,6 +1845,14 @@ export interface LocalRecordingDto {
 
 export function readLocalRecording(id: string): Promise<LocalRecordingDto> {
   return invoke<LocalRecordingDto>("read_local_recording", { id });
+}
+
+/**
+ * Name a local recording, which also becomes its AREC heading. An empty
+ * title clears the name. Refused while that recording is processing.
+ */
+export function renameLocalRecording(id: string, title: string): Promise<void> {
+  return invoke<void>("rename_local_recording", { id, title });
 }
 
 export function showLocalViewer(id: string): Promise<void> {

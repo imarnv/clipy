@@ -3,9 +3,11 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
+import { RecordingTitle } from "../components/RecordingTitle";
 import { groupTranscriptLines } from "../lib/transcriptLines";
 import {
   readLocalRecording,
+  renameLocalRecording,
   revealLocalRecordingFile,
   updateOpenLocalArec,
   type LocalRecordingDto,
@@ -133,6 +135,12 @@ export default function Viewer() {
     window.setTimeout(() => setTranscriptCopied(false), 1500);
   };
 
+  const rename = async (title: string) => {
+    await renameLocalRecording(id, title);
+    const next = await readLocalRecording(id);
+    setRecording(next);
+  };
+
   const stopOpening = async () => {
     setAutoOpen("turningOff");
     try {
@@ -163,8 +171,15 @@ export default function Viewer() {
       <header className="flex items-center gap-4 border-b border-subtle px-6 py-3">
         <ClipyWordmark size={22} />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-semibold">{t("recordedFrom", { date: recordedOn(recording.recordedAtMs, locale) })}</p>
+          <RecordingTitle
+            title={recording.title}
+            fallback={t("recordedFrom", { date: recordedOn(recording.recordedAtMs, locale) })}
+            canRename={recording.stage === "ready" || recording.stage === "failed"}
+            onRename={rename}
+            className="text-[15px] font-semibold"
+          />
           <p className="text-[12px] text-ink-secondary">
+            {recording.title ? `${recordedOn(recording.recordedAtMs, locale)} · ` : ""}
             {clock(recording.durationMs)}
             {recording.clickCount > 0 ? ` · ${t("clicks", { count: recording.clickCount })}` : ""}
             {` · ${t("onThisMac")}`}
