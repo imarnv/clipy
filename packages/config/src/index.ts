@@ -34,10 +34,12 @@ import { ConfigError } from "./errors.js";
 import { configPath, envValue } from "./paths.js";
 import { DEFAULT_MODELS, presetProvider, TRANSCRIPTION_PRESETS } from "./presets.js";
 import {
+  CONFIG_VERSION,
   describeIssues,
   KEYED_TRANSCRIPTION_KINDS,
   LOCAL_TRANSCRIPTION_MODELS,
   MODEL_PRESETS,
+  newerConfigVersion,
   storedConfigSchema,
   TRANSCRIPTION_KINDS,
   type LocalTranscriptionModel,
@@ -137,6 +139,13 @@ function readStored(path: string): StoredFile {
     const position = /position (\d+)/.exec(String((error as Error).message))?.[1];
     const where = position ? ` at ${lineAndColumn(text, Number(position))}` : "";
     throw new ConfigError(`The config file ${path} is not valid JSON${where}.`);
+  }
+  // Checked before the schema, whose `version: z.literal(1)` would only say "expected 1".
+  const newer = newerConfigVersion(raw);
+  if (newer !== undefined) {
+    throw new ConfigError(
+      `The config file ${path} was saved by a newer version of Clipy Local (config version ${newer}; this version reads ${CONFIG_VERSION}). Update Clipy Local to use it.`,
+    );
   }
   const parsed = storedConfigSchema.safeParse(raw);
   if (!parsed.success) {

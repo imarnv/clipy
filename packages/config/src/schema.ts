@@ -105,6 +105,20 @@ export const storedConfigSchema = z.looseObject({
   transcription: storedTranscriptionSchema.optional(),
 });
 
+/** The config format version this release reads and writes. */
+export const CONFIG_VERSION = 1;
+
+/**
+ * The version a newer Clipy Local saved the file with, when it is newer than
+ * this one understands. Anything else (no version, or an invalid one) is left
+ * to the schema, so a typo still gets the ordinary message.
+ */
+export function newerConfigVersion(raw: unknown): number | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const version = (raw as { version?: unknown }).version;
+  return typeof version === "number" && Number.isInteger(version) && version > CONFIG_VERSION ? version : undefined;
+}
+
 /**
  * One line per problem, naming the field. Zod issues here never carry the
  * input value, so a key in the file cannot end up in the message.

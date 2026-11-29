@@ -498,6 +498,34 @@ describe("a malformed file", () => {
     expect(errorOf(() => loadConfig(env)).message).toMatch(/must contain a JSON object/);
   });
 
+  it("says a file saved by a newer Clipy Local needs an update, naming the file", () => {
+    writeConfig({ version: 2, transcription: { kind: "none" }, newerSetting: true });
+    for (const read of [() => loadConfig(env), () => explainConfig(env)]) {
+      const message = errorOf(read).message;
+      expect(message).toContain(file);
+      expect(message).toContain("saved by a newer version of Clipy Local (config version 2");
+      expect(message).toContain("Update Clipy Local");
+      expect(message).not.toContain("expected 1");
+    }
+  });
+
+  it("does not overwrite a file saved by a newer Clipy Local", () => {
+    const newer = JSON.stringify({ version: 3, transcription: { kind: "local", model: "turbo" } });
+    writeConfig(newer);
+    expect(errorOf(() => saveConfig({ transcription: { kind: "none" } }, env)).message).toMatch(/newer version of Clipy Local/);
+    expect(readFileSync(file, "utf8")).toBe(newer);
+  });
+
+  it("keeps the ordinary message for a version that is not newer", () => {
+    writeConfig({});
+    for (const version of [0, 1.5, "2"]) {
+      writeFileSync(file, JSON.stringify({ version }));
+      const message = errorOf(() => loadConfig(env)).message;
+      expect(message).toMatch(/has an invalid setting: "version"/);
+      expect(message).not.toMatch(/newer version/);
+    }
+  });
+
   it("is not overwritten by saveConfig", () => {
     writeConfig("{ broken");
     expect(errorOf(() => saveConfig({ transcription: { kind: "none" } }, env)).message).toMatch(/not valid JSON/);
