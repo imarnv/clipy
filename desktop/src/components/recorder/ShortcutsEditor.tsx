@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslations } from "use-intl";
 import {
   cancelTalkKeyCapture,
@@ -58,13 +58,20 @@ export function ShortcutsEditor({
   stopHotkey,
   onStopHotkeyChange,
   onChange,
+  clipboardHistoryEnabled,
 }: {
   stopHotkey: string;
   onStopHotkeyChange: (hotkey: string) => Promise<void>;
   /** Called with the fresh rows after any change. */
   onChange?: (rows: RecorderShortcutDto[]) => void;
+  /**
+   * Whether clipboard history is on. While it is off (or not yet known) its
+   * key is deliberately left unregistered, so that is not a clash.
+   */
+  clipboardHistoryEnabled?: boolean | null;
 }) {
   const t = useTranslations("desktop.shortcuts");
+  const idPrefix = useId();
   const tTalk = useTranslations("desktop.settings.talk");
   const [rows, setRows] = useState<RecorderShortcutDto[]>([]);
   const [listening, setListening] = useState<RecorderShortcutAction | "stop" | TalkKind | null>(null);
@@ -240,7 +247,7 @@ export function ShortcutsEditor({
     </div>
   );
 
-  const field = (target: RecorderShortcutAction | "stop", hotkey: string, clearable: boolean) => {
+  const field = (target: RecorderShortcutAction | "stop", hotkey: string, clearable: boolean, warningId?: string) => {
     const active = listening === target;
     const caps = keycaps(hotkey);
     return (
@@ -257,6 +264,7 @@ export function ShortcutsEditor({
             const name = target === "stop" ? t("stopName") : t(`rows.${target}.label`);
             return hotkey ? t("fieldLabelSet", { name, hotkey: formatHotkey(hotkey) }) : t("fieldLabel", { name });
           })()}
+          aria-describedby={warningId}
           className="flex h-full min-w-0 flex-1 items-center text-left"
         >
           {active ? (
@@ -332,9 +340,20 @@ export function ShortcutsEditor({
       )}
       {ROWS.map((action) => {
         const current = rows.find((r) => r.action === action);
+        const hotkey = current?.hotkey ?? "";
+        // A key is set but pressing it does not reach Clipy: another app holds
+        // it, or start/stop or an earlier row already uses it.
+        const dormant = action === "clipboard_history" && clipboardHistoryEnabled !== true;
+        const unavailable = !!current && hotkey !== "" && !current.registered && !dormant && listening !== action;
+        const warningId = unavailable ? `${idPrefix}-${action}-unavailable` : undefined;
         return (
           <Row key={action} label={t(`rows.${action}.label`)} hint={t(`rows.${action}.hint`)}>
-            {field(action, current?.hotkey ?? "", true)}
+            {field(action, hotkey, true, warningId)}
+            {warningId && (
+              <p id={warningId} className="mt-1 text-[11px] leading-snug text-flash-600">
+                {t("unavailable")}
+              </p>
+            )}
           </Row>
         );
       })}

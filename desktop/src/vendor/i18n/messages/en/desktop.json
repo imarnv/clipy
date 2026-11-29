@@ -475,6 +475,7 @@
     "clear": "Clear",
     "startStop": "Start / stop",
     "worksAnywhere": "Works anywhere",
+    "unavailable": "Not working: another app or shortcut already uses this key. Pick a different one.",
     "talk": {
       "label": "Show",
       "hint": "Words and recording",
